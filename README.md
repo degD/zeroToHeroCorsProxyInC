@@ -11,7 +11,17 @@ to reach this goal in an approachable manner.
 
 1. Simple socket programming demo -> `socks` folder,
 [beej's guide](https://beej.us/guide/bgnet/html/split/index.html) for reference.
+
 2. HTTP echo server.
+
+    2.1. Get an HTTP GET request (from curl, maybe).
+
+    2.2. Read it all to a buffer.
+
+    2.3. Print the buffered request to the console.
+
+    2.4. Preferebly, send an HTTP response to terminate connection.
+
 3. HTTP Proxy.
 4. CORS HTTP Proxy.
 5. CORS HTTPS Proxy.
