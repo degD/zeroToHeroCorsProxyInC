@@ -9,7 +9,8 @@ to reach this goal in an approachable manner.
 
 ## Plan
 
-1. Simple socket programming demo, with a server and a client.
+1. Simple socket programming demo -> `socks` folder,
+[beej's guide](https://beej.us/guide/bgnet/html/split/index.html) for reference.
 2. HTTP echo server.
 3. HTTP Proxy.
 4. CORS HTTP Proxy.
