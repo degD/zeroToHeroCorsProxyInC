@@ -12,7 +12,7 @@ to reach this goal in an approachable manner.
 1. Simple socket programming demo -> `socks` folder,
 [beej's guide](https://beej.us/guide/bgnet/html/split/index.html) for reference.
 
-2. HTTP echo server.
+2. HTTP echo server -> `echo` folder.
 
     2.1. Get an HTTP GET request (from curl, maybe).
 

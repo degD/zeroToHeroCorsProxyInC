@@ -14,6 +14,57 @@
 #define PORT "10636"
 #define BACKLOGLEN 20
 #define MAXRECVSIZE 256
+#define CONTENTLEN "Content-Length"
+
+
+// Function prototypes.
+void sigchld_handler(int s);
+int install_sigchld_handler(void);
+int create_listener_socket(void);
+int handle_connection(int listener);
+char *handle_http_request(int newfd);
+void send_http_response(int newfd);
+const char *get_in_addr(struct sockaddr_storage *ss, char *buf, size_t size);
+
+
+int main(void)
+{
+    int r;
+    int listener;
+    int newfd;
+    char *request;
+
+    r = install_sigchld_handler();
+    if (r == -1) {
+        return 1;
+    }
+
+    listener = create_listener_socket();
+    if (listener == -1) {
+        return 1;
+    }
+
+    printf("echoserver: waiting for connections...\n");
+
+    while (1) {
+        newfd = handle_connection(listener);
+        
+        if (!fork()) {
+            close(listener);
+            request = handle_http_request(newfd);
+            if (request) {
+                printf("\n------\n%s\n------\n", request);
+                send_http_response(newfd);
+            }
+            close(newfd);
+            exit(0);
+        }
+
+        close(newfd);
+    }
+
+    return 0;
+}
 
 
 // Reap zombie child processes.
@@ -119,7 +170,7 @@ int handle_connection(int listener)
         return -1;
     }
 
-    printf("echoserver: New connection from %s on socket %d.\n",
+    printf("\n\nechoserver: New connection from %s on socket %d.\n",
         get_in_addr(&ss, buf, sizeof(buf)), newfd
     );
 
@@ -127,15 +178,65 @@ int handle_connection(int listener)
 }
 
 
-// Handle client data transmission or hang ups.
-void handle_client_data(int newfd)
+// Parse headers and return Content-Length.
+// Return "-1" if there is an error.
+int parse_http_headers(char *headers)
+{
+    int n;
+    char *p;
+    
+    p = strstr(headers, CONTENTLEN);
+    if (p == NULL) {
+        return -1;
+    }
+
+    // Extracting "Content-Length" header.
+    p = strstr(p, ": ")+2;
+    sscanf(p, "%d", &n);
+    return n;
+}
+
+
+// Handle HTTP requests or hang ups.
+char *handle_http_request(int newfd)
 {
     char buf[MAXRECVSIZE];
+    char *request = malloc(1);
+    char *p;
     int numbytes;
+    int reqsize = 1;
+    int content_length;
+    int headers_length;
+    int is_header_recv = 0;
 
     numbytes = recv(newfd, buf, MAXRECVSIZE, 0);
     while (numbytes > 0) {
-        printf("%.*s", numbytes, buf);
+
+        printf("  Received %d bytes from fd %d.\n", numbytes, newfd);
+
+        reqsize += numbytes;
+        request = realloc(request, reqsize * sizeof(char));
+        strcpy(request+reqsize-numbytes-1, buf);
+
+        // CLRFCLRF (\r\n\r\n) indicates end of headers.
+        if (!is_header_recv) {
+            p = strstr(request, "\r\n\r\n");
+            if (p) {
+                content_length = parse_http_headers(request);
+                headers_length = p - request;
+                is_header_recv = 1;
+                printf("  Headers received (%d bytes). Content-Length: %d bytes.\n", 
+                    headers_length, content_length);
+            }
+        }
+
+        // Request completely received.
+        if (is_header_recv && (headers_length + content_length <= reqsize)) {
+            printf("  Request completely received.\n");
+            request[reqsize-1] = '\0';
+            return request;
+        }
+
         numbytes = recv(newfd, buf, MAXRECVSIZE, 0);
     }
     if (numbytes == 0) {
@@ -144,40 +245,21 @@ void handle_client_data(int newfd)
     else {
         perror("recv");
     }
-
-    close(newfd);
+    return NULL;
 }
 
 
-int main(void)
+// Send back a simple HTTP response.
+void send_http_response(int newfd)
 {
-    int r;
-    int listener;
-    int newfd;
+    char buf[] = "HTTP/1.1 200 OK\r\n";
+    int bufsize = strlen(buf);
+    int numbytes;
 
-    r = install_sigchld_handler();
-    if (r == -1) {
-        return 1;
+    numbytes = send(newfd, buf, bufsize, 0);
+    if (numbytes == -1) {
+        perror("send");
     }
 
-    listener = create_listener_socket();
-    if (listener == -1) {
-        return 1;
-    }
-
-    printf("echoserver: waiting for connections...\n");
-
-    while (1) {
-        newfd = handle_connection(listener);
-        
-        if (!fork()) {
-            close(listener);
-            handle_client_data(newfd);
-            exit(0);
-        }
-
-        close(newfd);
-    }
-
-    return 0;
+    printf("Sent HTTP response.\n");
 }
