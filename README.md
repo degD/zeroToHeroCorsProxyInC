@@ -23,5 +23,22 @@ to reach this goal in an approachable manner.
     2.4. Preferebly, send an HTTP response to terminate connection.
 
 3. HTTP Proxy.
+
+    3.1. Source client sends GET request to proxy.
+
+    3.2. Proxy routes request to target server.
+
+    3.3. Target returns a response to proxy.
+
+    3.4. Proxy routes response to source client.
+
+    3.5. Proxy drops all packages from locations other than source and target.
+
+    3.6. Add a match-all source option.
+
+    3.7. Add timeout.
+
+    3.8. Add unit tests.
+
 4. CORS HTTP Proxy.
 5. CORS HTTPS Proxy.
