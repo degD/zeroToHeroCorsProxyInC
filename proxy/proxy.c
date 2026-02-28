@@ -13,29 +13,38 @@
 #define PORT "10636"
 #define BACKLOGLEN 20
 #define MAXRECVSIZE 4096
-#define CONTENTLEN "Content-Length"
 #define CRLF "\r\n\r\n"
-
-#define TARGET "www.google.com"
-#define SOURCE "localhost"
+#define DEBUG 1
 
 
 // Function prototypes.
 void sigchld_handler(int s);
 int install_sigchld_handler(void);
 int create_listener_socket(void);
+int create_target_socket(void);
 int handle_connection(int listener);
 char *recv_http(int newfd);
 int send_http(int newfd, char *http);
 const char *get_in_addr(struct sockaddr_storage *ss, char *buf, size_t size);
 
+// Global static variables.
+char *source, *target, *targetport;
 
-int main(void)
+int main(int argc, char *argv[])
 {
     int r;
-    int listener;
+    int listener, targetfd;
     int newfd;
-    char *request;
+    char *request, *response;
+
+    if (argc != 4) {
+        printf("proxy {source} {target} {target port}\n");
+        return 0;
+    }
+
+    source = argv[1];
+    target = argv[2];
+    targetport = argv[3];
 
     r = install_sigchld_handler();
     if (r == -1) {
@@ -47,18 +56,50 @@ int main(void)
         return 1;
     }
 
-    printf("echoserver: waiting for connections...\n");
+    targetfd = create_target_socket();
+    if (targetfd == -1) {
+        return 1;
+    }
+
+    printf("  proxy: waiting for connections...\n");
 
     while (1) {
         newfd = handle_connection(listener);
         
+        // Children of the main process will handle routing.
         if (!fork()) {
+            // 1. Get request from client.
             close(listener);
             request = recv_http(newfd);
             if (request) {
-                printf("\n------\n%s\n------\n", request);
-                send_http_response(newfd);
+                if (DEBUG) puts("Received request.");
+
+                // 2. Route to server.
+                r = send_http(targetfd, request);
+                if (r == -1) {
+                    close(targetfd);
+                    close(newfd);
+                    exit(1);
+                }
+                if (DEBUG) puts("Routed request.");
+                
+                // 3. Get response from server.
+                response = recv_http(targetfd);
+                if (response) {
+                    if (DEBUG) puts("Received response.");
+                    
+                    // 4. Route response back to client.
+                    r = send_http(newfd, response);
+                    if (r == -1) {
+                        close(targetfd);
+                        close(newfd);
+                        exit(1);
+                    }                    
+                    if (DEBUG) puts("Routed response.");
+                }
             }
+
+            close(targetfd);
             close(newfd);
             exit(0);
         }
@@ -92,6 +133,8 @@ int install_sigchld_handler(void)
         perror("sigaction");
         return -1;
     }
+
+    if (DEBUG) puts("SIGCHLD handler ready.");
     return 0;
 }
 
@@ -143,7 +186,7 @@ int compare_hostname_addr(char *addr1, char *addr2)
             sa2 = (struct sockaddr_in *) p2->ai_addr;
             sa2_addr = &(sa2->sin_addr);
             
-            // They matched.
+            // They matched. IPv4 addresses are 4 bytes long.
             r = memcmp(sa1_addr, sa2_addr, 4);
             if (r == 0) {
                 freeaddrinfo(res1);
@@ -160,6 +203,59 @@ int compare_hostname_addr(char *addr1, char *addr2)
 }
 
 
+// Create and return a socket's file descriptor for target.
+// Or "-1" if there is an error.
+int create_target_socket(void)
+{
+    int targetfd;
+    int r;
+    struct addrinfo hints, *ai, *p;
+    struct timeval tv;
+
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+
+    r = getaddrinfo(target, targetport, &hints, &ai);
+    if (r != 0) {
+        fprintf(stderr, "  proxy: %s\n", gai_strerror(r));
+        return -1;
+    }
+
+    for (p = ai; p != NULL; p = p->ai_next) {
+        targetfd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (targetfd == -1) {
+            perror("target: socket");
+            continue;
+        }
+
+        // Set socket timeout.
+        tv.tv_sec = 2;
+        tv.tv_usec = 0;
+        setsockopt(targetfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+        r = connect(targetfd, p->ai_addr, p->ai_addrlen);
+        if (r == -1) {
+            perror("target: connect");
+            close(targetfd);
+            continue;
+        }
+
+        break;
+    }
+
+    if (p == NULL) {
+        fprintf(stderr, "  proxy: failed to connect to target.\n");
+        return -1; 
+    }
+
+    freeaddrinfo(ai);
+
+    if (DEBUG) puts("Socket to target ready.");
+    return targetfd;
+}
+
+
 // Create and return a listening socket's file descriptor.
 // Or "-1" if there is an error.
 int create_listener_socket(void)
@@ -168,6 +264,7 @@ int create_listener_socket(void)
     int yes = 1;
     int r;
     struct addrinfo hints, *ai;
+    struct timeval tv;
 
     // Get a socket and bind to it.
     memset(&hints, 0, sizeof(hints));
@@ -177,7 +274,7 @@ int create_listener_socket(void)
 
     r = getaddrinfo(NULL, PORT, &hints, &ai);
     if (r != 0) {
-        fprintf(stderr, "echoserver: %s\n", gai_strerror(r));
+        fprintf(stderr, "  proxy: %s\n", gai_strerror(r));
         return -1;
     }
 
@@ -186,6 +283,11 @@ int create_listener_socket(void)
         perror("listener: socket");
         return -1;
     }
+
+    // Receives will timeout after 2 seconds.
+    tv.tv_sec = 2;
+    tv.tv_usec = 0;
+    setsockopt(listener, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     // Enable socket port reuse.
     setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(int));
@@ -206,6 +308,7 @@ int create_listener_socket(void)
         return -1;
     }
 
+    if (DEBUG) puts("Listener ready.");
     return listener;
 }
 
@@ -231,14 +334,15 @@ int handle_connection(int listener)
 
     get_in_addr(&ss, buf, sizeof(buf));
 
-    r = compare_hostname_addr(buf, SOURCE);
+    // Should drop connections not from source.
+    r = compare_hostname_addr(buf, source);
     if (r == 0) {
         close(newfd);
-        fprintf(stderr, "proxy: Dropped connection from %s (not source).\n", buf);
+        fprintf(stderr, "  proxy: Dropped connection from %s (not source).\n", buf);
         return -1;
     }
 
-    printf("\n\nproxy: New connection from %s on socket %d.\n",
+    printf("  proxy: New connection from %s on socket %d.\n",
         buf, newfd
     );
 
@@ -269,46 +373,49 @@ char *recv_http(int newfd)
         p = realloc(request, requestsize * sizeof(char));
         if (p == NULL) {
             free(request);
-            fprintf(stderr, "proxy: Failed to realloc request.\n");
+            fprintf(stderr, "  proxy: Failed to realloc request.\n");
             return NULL;
         }
         request = p;
 
         // Append received data from temporary buffer to request buffer.
-        memcpy(request+requestsize-numbytes-1, buf, MAXRECVSIZE * sizeof(char));
+        memcpy(request+requestsize-numbytes-1, buf, numbytes * sizeof(char));
 
         // Is headers complete? Is ending with CRLF?
         request[requestsize-1] = '\0';
         if (contentlen == -1 && (p = strstr(request, CRLF))) {
 
             // Checking if request have "Content-Length" header.
-            q = strstr(request, CONTENTLEN);
+            q = strstr(request, "Content-Length: ");
             
             if (q) {
                 // It has the header, trying to parse value.
-                sscanf(q, "%d", &contentlen);
+                sscanf(q, "Content-Length: %d", &contentlen);
                 if (contentlen == -1) {
                     free(request);
-                    fprintf(stderr, "proxy: Broken header format.\n");
+                    fprintf(stderr, "  proxy: Broken header format.\n");
                     return NULL;
                 }
                 headerslen = p - request + 4;
             }
             else {
                 // It has no header, therefore no content (TODO: Take into account chunks).
+                if (DEBUG) printf("\n%.*s\n", requestsize, request);
                 return request;
             }
         }
 
         // Request completely received.
         if (contentlen != -1 && (headerslen + contentlen <= requestsize)) {
+            if (DEBUG) printf("\n%.*s\n", requestsize, request);
             return request;
         }
 
         numbytes = recv(newfd, buf, MAXRECVSIZE, 0);
     } 
     if (numbytes == 0) {
-        printf("proxy: Connection closed by socket %d.\n", newfd);
+        if (DEBUG) printf("\n%.*s\n", requestsize, request);
+        printf("  proxy: Connection closed by socket %d.\n", newfd);
     }
     else {
         perror("recv");
@@ -327,7 +434,7 @@ int send_http(int newfd, char *http)
     int bytesleft = strlen(http);
 
     // Handling cases of partial send.
-    while (total > bytesleft) {
+    while (total < bytesleft) {
         numbytes = send(newfd, http, bytesleft, 0);
         if (numbytes == -1) {
             perror("send");
