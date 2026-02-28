@@ -14,7 +14,9 @@
 #define BACKLOGLEN 20
 #define MAXRECVSIZE 4096
 #define CRLF "\r\n\r\n"
-#define DEBUG 1
+#define MATCHALL "*"
+
+#define DEBUG 0     // Make 0 to disable DEBUG print statements.
 
 
 // Function prototypes.
@@ -56,15 +58,17 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    targetfd = create_target_socket();
-    if (targetfd == -1) {
-        return 1;
-    }
-
     printf("  proxy: waiting for connections...\n");
 
     while (1) {
         newfd = handle_connection(listener);
+
+        // Each request/response pair require a new connection
+        // with the target server.
+        targetfd = create_target_socket();
+        if (targetfd == -1) {
+            return 1;
+        }
         
         // Children of the main process will handle routing.
         if (!fork()) {
@@ -149,7 +153,8 @@ const char *get_in_addr(struct sockaddr_storage *ss, char *buf, size_t size)
 
 
 // Compare if two given IPv4 addresses or hostnames resolve to same IPs.
-// Return "1" if they do, "0" otherwise.
+// Returns "1" if one parameter is MATCHALL. 
+// Returns "1" if they do, "0" otherwise.
 int compare_hostname_addr(char *addr1, char *addr2)
 {
     struct addrinfo hints;
@@ -157,6 +162,11 @@ int compare_hostname_addr(char *addr1, char *addr2)
     struct sockaddr_in *sa1, *sa2;
     void *sa1_addr, *sa2_addr;
     int r, s1, s2;
+
+    if (!strcmp(addr1, MATCHALL) || !strcmp(addr2, MATCHALL)) {
+        if (DEBUG) puts("MATCHALL used.");
+        return 1;
+    }
 
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
@@ -264,7 +274,6 @@ int create_listener_socket(void)
     int yes = 1;
     int r;
     struct addrinfo hints, *ai;
-    struct timeval tv;
 
     // Get a socket and bind to it.
     memset(&hints, 0, sizeof(hints));
@@ -283,11 +292,6 @@ int create_listener_socket(void)
         perror("listener: socket");
         return -1;
     }
-
-    // Receives will timeout after 2 seconds.
-    tv.tv_sec = 2;
-    tv.tv_usec = 0;
-    setsockopt(listener, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     // Enable socket port reuse.
     setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(int));
@@ -348,9 +352,6 @@ int handle_connection(int listener)
 
     return newfd;    
 }
-
-
-// TODO: Add recv timeout.
 
 
 // Receive an HTTP request. Return a pointer to received request.

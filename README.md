@@ -38,7 +38,5 @@ to reach this goal in an approachable manner.
 
     3.7. Add timeout.
 
-    3.8. Add unit tests.
-
 4. CORS HTTP Proxy.
 5. CORS HTTPS Proxy.
