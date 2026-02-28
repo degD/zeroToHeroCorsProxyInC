@@ -11,7 +11,7 @@
 #include <string.h>
 
 
-#define PORT "10636"
+#define PORT "10036"
 #define BACKLOGLEN 20
 #define MAXRECVSIZE 256
 #define CONTENTLEN "Content-Length"
@@ -252,7 +252,7 @@ char *handle_http_request(int newfd)
 // Send back a simple HTTP response.
 void send_http_response(int newfd)
 {
-    char buf[] = "HTTP/1.1 200 OK\r\n";
+    char buf[] = "HTTP/1.1 200 OK\r\n\r\n";
     int bufsize = strlen(buf);
     int numbytes;
 
