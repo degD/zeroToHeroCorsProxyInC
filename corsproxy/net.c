@@ -16,6 +16,77 @@
 #define CRLF "\r\n\r\n"
 
 
+// Structure for a char ring buffer (circular queue).
+typedef struct RING_BUFFER {
+    char *buf;
+    int buffersize;
+    int front;
+    int rear;
+    int size;
+} RingBuffer;
+
+
+// Allocate a ring buffer, return a pointer to it.
+RingBuffer *create_ring_buffer(int buffersize)
+{
+    RingBuffer *rb;
+    rb->buf = malloc(buffersize * sizeof(char));
+    rb->buffersize = buffersize;
+    rb->front = 0;
+    rb->rear = 0;
+    rb->size = 0;
+}
+
+
+// Enqueue a single character to given ring buffer.
+// Does nothing if full.
+void enqueue(RingBuffer *rb, char c)
+{
+    if (rb->size >= rb->buffersize) return;
+    rb->size += 1;
+    (rb->buf)[rb->rear] = c;
+    rb->rear = (rb->rear + 1) % rb->buffersize;
+}
+
+
+// Dequeue a single character from given ring buffer.
+// Returns '\0' if empty.
+char dequeue(RingBuffer *rb)
+{
+    char c;
+    if (rb->size <= 0) return '\0';
+    rb->size -= 1;
+    c = (rb->buf)[rb->front];
+    rb->front = (rb->front + 1) % rb->buffersize;
+    return c;
+}
+
+
+// Enqueue a string to given ring buffer.
+void enqueue_str(RingBuffer *rb, char *s)
+{
+    for (int i = 0; s[i] != '\0'; i++) {
+        enqueue(rb, s[i]);
+    }
+}
+
+
+// Dequeue a string from given ring buffer.
+char *dequeue_str(RingBuffer *rb)
+{
+    char c;
+    char *buf = malloc(sizeof(char) * (rb->buffersize));
+    int i = 0;
+
+    while ((c = dequeue(rb)) != '\0') {
+        buf[i++] = c;
+    }
+    buf[i] = '\0';
+
+    return buf;
+}
+
+
 // Reap zombie child processes.
 // Called automatically by os whenever a child process exits.
 void sigchld_handler(int s)
@@ -174,75 +245,91 @@ int handle_source_connection(int sourcefd)
 }
 
 
-// TODO: RECV and SEND need a rewrite. Based on RFC 7...
+// TODO: RECV and SEND need a rewrite. Based on RFC 7230,
 // and header of course.
 
 
-// Receive an HTTP request. Return a pointer to received request.
-// Or return NULL in case of an error.
-char *recv_http(int newfd)
+
+int recv_http_request(int sourcefd, char *http, size_t size)
 {
     char buf[MAXRECVSIZE];
     char *p, *q;
-    char *request = malloc(1);
-    int requestsize = 1;
     int numbytes;
     int contentlen = -1;
     int headerslen = -1;
+    int httpsize = 1;
 
-    numbytes = recv(newfd, buf, MAXRECVSIZE, 0);
+    http = malloc(1);
+    numbytes = recv(sourcefd, buf, MAXRECVSIZE, 0);
     while (numbytes > 0)
     {
         // Reallocate request buffer according to number of bytes read.
-        requestsize += numbytes;
-        p = realloc(request, requestsize * sizeof(char));
+        httpsize += numbytes;
+        p = realloc(http, httpsize * sizeof(char));
         if (p == NULL) {
-            free(request);
+            free(http);
             fprintf(stderr, "  proxy: Failed to realloc request.\n");
             return NULL;
         }
-        request = p;
+        http = p;
 
         // Append received data from temporary buffer to request buffer.
-        memcpy(request+requestsize-numbytes-1, buf, numbytes * sizeof(char));
+        memcpy(http+httpsize-numbytes-1, buf, numbytes * sizeof(char));
 
         // Is headers complete? Is ending with CRLF?
-        request[requestsize-1] = '\0';
-        if (contentlen == -1 && (p = strstr(request, CRLF))) {
+        http[httpsize-1] = '\0';
+        if (contentlen == -1 && (p = strstr(http, CRLF))) {
+
+            // Checking if request have "Transfer-Encoding" header.
+            q = strstr(http, "Transfer-Encoding: ");
+            if (q) {
+                // It has the header, trying to parse value.
+                sscanf(q, "Content-Length: %d", &contentlen);
+                if (contentlen == -1) {
+                    free(http);
+                    fprintf(stderr, "  proxy: Broken header format.\n");
+                    return NULL;
+                }
+                headerslen = p - http + 4;
+            }
+            else {
+                // It has no header, therefore no content (TODO: Take into account chunks).
+                return http;
+            }
 
             // Checking if request have "Content-Length" header.
-            q = strstr(request, "Content-Length: ");
+            q = strstr(http, "Content-Length: ");
             
             if (q) {
                 // It has the header, trying to parse value.
                 sscanf(q, "Content-Length: %d", &contentlen);
                 if (contentlen == -1) {
-                    free(request);
+                    free(http);
                     fprintf(stderr, "  proxy: Broken header format.\n");
                     return NULL;
                 }
-                headerslen = p - request + 4;
+                headerslen = p - http + 4;
             }
             else {
                 // It has no header, therefore no content (TODO: Take into account chunks).
-                return request;
+                return http;
             }
         }
 
         // Request completely received.
-        if (contentlen != -1 && (headerslen + contentlen <= requestsize)) {
-            return request;
+        if (contentlen != -1 && (headerslen + contentlen <= httpsize)) {
+            return http;
         }
 
-        numbytes = recv(newfd, buf, MAXRECVSIZE, 0);
+        numbytes = recv(sourcefd, buf, MAXRECVSIZE, 0);
     } 
     if (numbytes == 0) {
-        printf("  proxy: Connection closed by socket %d.\n", newfd);
+        printf("  proxy: Connection closed by socket %d.\n", sourcefd);
     }
     else {
         perror("recv");
     }
-    free(request);
+    free(http);
     return NULL;
 }
 
