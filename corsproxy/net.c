@@ -228,6 +228,17 @@ int recv_headers(
 // TODO: HEAD response, CONNECT requests.
 
 
+// Return "1" if request is a HEAD request, "0" otherwise.
+int is_head_request(char *headers, size_t headerslen)
+{
+    char *head = "HEAD";
+    for (int i = 0; i < strlen(head); i++) {
+        if (headers[i] != head[i]) return 0;
+    }
+    return 1;
+}
+
+
 // Determine body type (length type), and what to do
 // with the body.
 // Returns:
