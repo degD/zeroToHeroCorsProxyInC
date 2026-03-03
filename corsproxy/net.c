@@ -373,6 +373,46 @@ int recv_body_chunked(
 }
 
 
+// Receive a request's body, wait until client disconnects.
+// Save "body" and "bodylen". Return "1" if success, "0" otherwise.
+int recv_body_wait(
+    int newfd,
+    char *body, 
+    char *excess,
+    size_t *bodylen,
+    size_t excesslen
+) {
+    int chunksize;
+    int numbytes;
+    char buf[MAXRECVSIZE];
+    char *p;
+
+    body = malloc((excesslen+1) * sizeof(char));
+    memcpy(body, excess, excesslen);
+    p = body + excesslen;
+    *bodylen -= excesslen;
+
+    numbytes = recv(newfd, buf, MAXRECVSIZE, 0);
+    while (numbytes > 0) {
+        *bodylen += numbytes;
+        body = realloc(body, *bodylen * sizeof(char));
+        memcpy(p, buf, numbytes * sizeof(char));
+        p += numbytes;
+    }
+
+    if (numbytes == 0) {
+        printf("corsproxy: Connection closed by socket %d.\n", newfd);
+        printf("corsproxy: Transfer completed.\n", newfd);
+    }
+    else {
+        perror("recv");
+    }
+
+    free(body);
+    return 0;
+}
+
+
 // Returns a pointer to the IPv4 address within a sockaddr_storage.
 char *get_in_addr(struct sockaddr_storage *ss, char *buf, size_t size)
 {
