@@ -40,3 +40,6 @@ to reach this goal in an approachable manner.
 
 4. CORS HTTP Proxy.
 5. CORS HTTPS Proxy.
+
+
+**Decided to finalize with HTTPS Proxy instead.**
