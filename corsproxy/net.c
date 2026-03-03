@@ -13,78 +13,7 @@
 #define SOURCEPORT "9939"
 #define BACKLOGLEN 20
 #define MAXRECVSIZE 4096
-#define CRLF "\r\n\r\n"
-
-
-// Structure for a char ring buffer (circular queue).
-typedef struct RING_BUFFER {
-    char *buf;
-    int buffersize;
-    int front;
-    int rear;
-    int size;
-} RingBuffer;
-
-
-// Allocate a ring buffer, return a pointer to it.
-RingBuffer *create_ring_buffer(int buffersize)
-{
-    RingBuffer *rb;
-    rb->buf = malloc(buffersize * sizeof(char));
-    rb->buffersize = buffersize;
-    rb->front = 0;
-    rb->rear = 0;
-    rb->size = 0;
-}
-
-
-// Enqueue a single character to given ring buffer.
-// Does nothing if full.
-void enqueue(RingBuffer *rb, char c)
-{
-    if (rb->size >= rb->buffersize) return;
-    rb->size += 1;
-    (rb->buf)[rb->rear] = c;
-    rb->rear = (rb->rear + 1) % rb->buffersize;
-}
-
-
-// Dequeue a single character from given ring buffer.
-// Returns '\0' if empty.
-char dequeue(RingBuffer *rb)
-{
-    char c;
-    if (rb->size <= 0) return '\0';
-    rb->size -= 1;
-    c = (rb->buf)[rb->front];
-    rb->front = (rb->front + 1) % rb->buffersize;
-    return c;
-}
-
-
-// Enqueue a string to given ring buffer.
-void enqueue_str(RingBuffer *rb, char *s)
-{
-    for (int i = 0; s[i] != '\0'; i++) {
-        enqueue(rb, s[i]);
-    }
-}
-
-
-// Dequeue a string from given ring buffer.
-char *dequeue_str(RingBuffer *rb)
-{
-    char c;
-    char *buf = malloc(sizeof(char) * (rb->buffersize));
-    int i = 0;
-
-    while ((c = dequeue(rb)) != '\0') {
-        buf[i++] = c;
-    }
-    buf[i] = '\0';
-
-    return buf;
-}
+#define CRLFCRLF "\r\n\r\n"
 
 
 // Reap zombie child processes.
@@ -245,116 +174,202 @@ int handle_source_connection(int sourcefd)
 }
 
 
-// TODO: RECV and SEND need a rewrite. Based on RFC 7230,
-// and header of course.
-
-
-
-int recv_http_request(int sourcefd, char *http, size_t size)
-{
+// Receive headers of an HTTP request. Save to "headers", and "headerslen".
+// Single call for "recv" could've taken part of body, the excess part
+// after the header will be saved to "excess".
+// Return "headerslen" if success, "-1" otherwise.
+int recv_headers(
+    int newfd, 
+    char *headers, 
+    char *excess,
+    size_t *headerslen,
+    size_t *excesslen
+) {
     char buf[MAXRECVSIZE];
-    char *p, *q;
+    char *p;
+    char *request = malloc(1);
+    int requestsize = 1;
     int numbytes;
-    int contentlen = -1;
-    int headerslen = -1;
-    int httpsize = 1;
 
-    http = malloc(1);
-    numbytes = recv(sourcefd, buf, MAXRECVSIZE, 0);
+    numbytes = recv(newfd, buf, MAXRECVSIZE, 0);
     while (numbytes > 0)
     {
         // Reallocate request buffer according to number of bytes read.
-        httpsize += numbytes;
-        p = realloc(http, httpsize * sizeof(char));
-        if (p == NULL) {
-            free(http);
-            fprintf(stderr, "  proxy: Failed to realloc request.\n");
-            return NULL;
-        }
-        http = p;
+        requestsize += numbytes;
+        request = realloc(request, requestsize * sizeof(char));
 
         // Append received data from temporary buffer to request buffer.
-        memcpy(http+httpsize-numbytes-1, buf, numbytes * sizeof(char));
+        memcpy(request+requestsize-numbytes-1, buf, numbytes * sizeof(char));
 
-        // Is headers complete? Is ending with CRLF?
-        http[httpsize-1] = '\0';
-        if (contentlen == -1 && (p = strstr(http, CRLF))) {
+        // Is headers complete? Is ending with CRLFCRLF?
+        request[requestsize-1] = '\0';
+        if (p = strstr(request, CRLFCRLF)) {
+            headers = request;
+            excess = p + 4;
+            *headerslen = p - request + 4;
+            *excesslen = requestsize - *headerslen - 1;
 
-            // Checking if request have "Transfer-Encoding" header.
-            q = strstr(http, "Transfer-Encoding: ");
-            if (q) {
-                // It has the header, trying to parse value.
-                sscanf(q, "Content-Length: %d", &contentlen);
-                if (contentlen == -1) {
-                    free(http);
-                    fprintf(stderr, "  proxy: Broken header format.\n");
-                    return NULL;
-                }
-                headerslen = p - http + 4;
-            }
-            else {
-                // It has no header, therefore no content (TODO: Take into account chunks).
-                return http;
-            }
-
-            // Checking if request have "Content-Length" header.
-            q = strstr(http, "Content-Length: ");
-            
-            if (q) {
-                // It has the header, trying to parse value.
-                sscanf(q, "Content-Length: %d", &contentlen);
-                if (contentlen == -1) {
-                    free(http);
-                    fprintf(stderr, "  proxy: Broken header format.\n");
-                    return NULL;
-                }
-                headerslen = p - http + 4;
-            }
-            else {
-                // It has no header, therefore no content (TODO: Take into account chunks).
-                return http;
-            }
+            printf("corsproxy: Completed reading headers.\n");
+            return headerslen;
         }
-
-        // Request completely received.
-        if (contentlen != -1 && (headerslen + contentlen <= httpsize)) {
-            return http;
-        }
-
-        numbytes = recv(sourcefd, buf, MAXRECVSIZE, 0);
     } 
     if (numbytes == 0) {
-        printf("  proxy: Connection closed by socket %d.\n", sourcefd);
+        printf("corsproxy: Connection closed by socket %d.\n", newfd);
     }
     else {
         perror("recv");
     }
-    free(http);
-    return NULL;
+
+    free(request);
+    return -1;
 }
 
 
-// Route an HTTP request or response.
-// Return number of bytes sent, or "-1" in case of an error.
-int send_http(int newfd, char *http)
-{
-    int numbytes;
-    int total = 0;
-    int bytesleft = strlen(http);
+// TODO: HEAD response, CONNECT requests.
 
-    // Handling cases of partial send.
-    while (total < bytesleft) {
-        numbytes = send(newfd, http, bytesleft, 0);
-        if (numbytes == -1) {
-            perror("send");
-            break;
-        }
-        total += numbytes;
-        bytesleft -= numbytes;
+
+// Determine body type (length type), and what to do
+// with the body.
+// Returns:
+// 0 -> Request has no body.
+// 1 -> It is "chunked".
+// 2 -> "Transfer-Encoding", but not "chunked". Read until connection closes.
+// 3 -> "Content-Length" with body (not HEAD).
+// 4 -> Else, read until connection closes.
+int determine_body_type(char *headers, size_t headerslen)
+{
+    int status_code;
+    char *p, *q;
+
+    // 1. Parse status code.
+    sscanf(headers, "%d", &status_code);
+    if (status_code < 200 || status_code == 204 || status_code == 304) {
+        return 0;   // No body.
     }
 
-    // Return "-1" on error, and number of bytes sent otherwise.
-    return numbytes == -1 ? -1 : total;
+    headers[headerslen-1] = '\0';
+    p = strstr(headers, "Transfer-Encoding");
+    q = strstr(headers, "Content-Length");
+    
+    // 2. Transfer-Encoding.
+    if (p) {
+        // Is ending with "chunked" or else?
+        char *token = strtok(p, " ");
+        strtok(NULL, " ");
+        while (token) {
+            if (strcmp(token, "chunked") == 0) {
+                headers[headerslen-1] = '\n';
+                return 1;   // Chunked.
+            }
+        }
+        headers[headerslen-1] = '\n';
+        return 2;   // Not chunked.
+    }
+
+    // 3. Content-Length.
+    if (q) {
+        headers[headerslen-1] = '\n';
+        return 3;   // Has Content-Length.
+    }
+
+    // 4. Will receive until server closing the connection.
+    headers[headerslen-1] = '\n';
+    return 4;
+}
+
+
+// Receive a request's body that has "Content-Length".
+// Save "body" and "bodylen". Return "1" if success, "0" otherwise.
+int recv_body_content_length(
+    int newfd,
+    char *body, 
+    char *excess,
+    size_t *bodylen,
+    size_t excesslen
+) {
+    int numbytes;
+    char buf[MAXRECVSIZE];
+    char *p;
+
+    body = malloc((*bodylen+1) * sizeof(char));
+    memcpy(body, excess, excesslen);
+    p = body + excesslen;
+    *bodylen -= excesslen;
+
+    while (*bodylen > 0) {
+        numbytes = recv(newfd, buf, MAXRECVSIZE, 0);
+
+        if (numbytes == 0) {
+            printf("corsproxy: Connection closed by socket %d.\n", newfd);
+            break;
+        }
+        else if (numbytes == -1) {
+            perror("recv");
+            break;
+        }
+        else if (*bodylen < numbytes) {
+            printf("corsproxy: Content length mismatch by socket %d.\n", newfd);
+            numbytes = *bodylen;
+        }
+
+        memcpy(p, buf, numbytes * sizeof(char));
+        p += numbytes;
+        *bodylen -= numbytes;
+    }
+
+    if (*bodylen == 0) {
+        printf("corsproxy: Body received with success.\n");
+        free(excess);
+        return 1;
+    }
+
+    return 0;
+}
+
+
+// Receive a request's body that has "Transfer-Encoding: ... chunked".
+// Save "body" and "bodylen". Return "1" if success, "0" otherwise.
+int recv_body_chunked(
+    int newfd,
+    char *body, 
+    char *excess,
+    size_t *bodylen,
+    size_t excesslen
+) {
+    int chunksize;
+    int numbytes;
+    char buf[MAXRECVSIZE];
+    char *p;
+
+    body = malloc((excesslen+1) * sizeof(char));
+    memcpy(body, excess, excesslen);
+    p = body + excesslen;
+    *bodylen -= excesslen;
+
+    numbytes = recv(newfd, buf, MAXRECVSIZE, 0);
+    while (numbytes > 0) {
+
+        *bodylen += numbytes;
+        body = realloc(body, *bodylen * sizeof(char));
+        memcpy(p, buf, numbytes * sizeof(char));
+        p += numbytes;
+
+        if (strstr(body, "\r\n\r\n")) {
+            printf("corsproxy: Body received with success.\n");
+            free(excess);
+            return 1;
+        }
+    }
+
+    if (numbytes == 0) {
+        printf("corsproxy: Connection closed by socket %d.\n", newfd);
+    }
+    else {
+        perror("recv");
+    }
+
+    free(body);
+    return 0;
 }
 
 
