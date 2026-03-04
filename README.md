@@ -86,7 +86,7 @@ Steps marked 🚫 are incomplete.
 
 Contributions are welcome. The main areas that need work:
 
-- **Variable-length body handling** -- the `corsproxy` dir has early progress on this.
+- **Variable-length body handling** -- the `corsproxy` dir has early progress on this. See [RFC 7230: 3.3](https://www.rfc-editor.org/rfc/rfc7230#section-3.3.3).
 - **HTTP header parsing** -- a minimal, reusable library for reading and rewriting headers (needed for CORS manipulation).
 - **Routing** -- a consistent, modular routing layer.
 - **Tests** -- unit tests and integration tests.
